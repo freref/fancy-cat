@@ -190,7 +190,8 @@ pub const Context = struct {
             try self.vx.render(buffered);
             try buffered.flush();
 
-            _ = self.arena.reset(.retain_capacity); // clear key actions from heap
+            // Keep frame text alive until Vaxis has rendered and flushed it.
+            _ = self.arena.reset(.retain_capacity);
         }
     }
 
@@ -340,7 +341,6 @@ pub const Context = struct {
 
     pub fn drawStatusBar(self: *Self, win: vaxis.Window) !void {
         const arena = self.arena.allocator();
-        defer _ = self.arena.reset(.retain_capacity);
 
         const status_bar = win.child(.{
             .x_off = 0,
