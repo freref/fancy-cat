@@ -8,6 +8,7 @@ const DocumentHandler = @import("handlers/DocumentHandler.zig");
 const Cache = @import("./Cache.zig");
 const ReloadIndicatorTimer = @import("services/ReloadIndicatorTimer.zig");
 const History = @import("services/History.zig");
+const Graphics = @import("graphics/Graphics.zig").Graphics;
 
 pub const panic = vaxis.panic_handler;
 
@@ -15,6 +16,7 @@ pub const Event = union(enum) {
     key_press: vaxis.Key,
     mouse: vaxis.Mouse,
     winsize: vaxis.Winsize,
+    focus_in,
     file_changed,
     reload_done: usize,
 };
@@ -47,6 +49,7 @@ pub const Context = struct {
     current_reload_indicator_state: ReloadIndicatorState,
     reload_indicator_active: bool,
     buf: []u8,
+    graphics: Graphics,
 
     pub fn init(allocator: std.mem.Allocator, args: [][:0]u8) !Self {
         const path = args[1];
@@ -97,6 +100,7 @@ pub const Context = struct {
             .current_reload_indicator_state = .idle,
             .reload_indicator_active = false,
             .buf = buf,
+            .graphics = Graphics.init(allocator),
         };
     }
 
@@ -118,6 +122,7 @@ pub const Context = struct {
         self.cache.deinit();
         self.document_handler.deinit();
         if (self.config.general.progress_bar) self.tty.writer().writeAll("\x1b]9;4;0;0\x07") catch {};
+        self.graphics.setFocusReporting(self.tty.writer(), false) catch {};
         self.vx.deinit(self.allocator, self.tty.writer());
         self.tty.deinit();
         self.config.deinit();
@@ -151,7 +156,9 @@ pub const Context = struct {
         try loop.start();
         defer loop.stop();
         try self.vx.enterAltScreen(self.tty.writer());
-        try self.vx.queryTerminal(self.tty.writer(), 1 * std.time.ns_per_s);
+        try self.vx.queryTerminal(self.graphics.writer(self.tty.writer()), 1 * std.time.ns_per_s);
+        try self.graphics.awaitCapability(&self.vx, self.tty.writer());
+        try self.graphics.setFocusReporting(self.tty.writer(), true);
         try self.vx.setMouseMode(self.tty.writer(), true);
 
         if (self.config.file_monitor.enabled) {
@@ -186,6 +193,7 @@ pub const Context = struct {
 
             try self.draw();
 
+            self.graphics.takeKittyCapability(&self.vx);
             var buffered = self.tty.writer();
             try self.vx.render(buffered);
             try buffered.flush();
@@ -232,6 +240,11 @@ pub const Context = struct {
             .mouse => |mouse| self.mouse = mouse,
             .winsize => |ws| {
                 try self.vx.resize(self.allocator, self.tty.writer(), ws);
+                self.cache.clear();
+                self.reload_page = true;
+            },
+            // tmux drops passthrough while the pane is hidden: send the page again.
+            .focus_in => if (self.graphics == .tmux) {
                 self.cache.clear();
                 self.reload_page = true;
             },
@@ -283,12 +296,12 @@ pub const Context = struct {
         );
         defer self.allocator.free(encoded_image.base64);
 
-        const image = try self.vx.transmitPreEncodedImage(
+        const image = try self.graphics.transmit(
+            &self.vx,
             self.tty.writer(),
             encoded_image.base64,
             encoded_image.width,
             encoded_image.height,
-            .rgb,
         );
 
         if (self.should_check_cache) {
@@ -302,8 +315,7 @@ pub const Context = struct {
     pub fn drawCurrentPage(self: *Self, win: vaxis.Window) !void {
         if (self.reload_page) {
             const winsize = try vaxis.Tty.getWinsize(self.tty.fd);
-            const pix_per_col = try std.math.divCeil(u16, win.screen.width_pix, win.screen.width);
-            const pix_per_row = try std.math.divCeil(u16, win.screen.height_pix, win.screen.height);
+            const pix_per_col, const pix_per_row = try self.graphics.cellPixels(win);
             const x_pix = winsize.cols * pix_per_col;
             var y_pix = winsize.rows * pix_per_row;
             if (self.config.status_bar.enabled) {
@@ -322,7 +334,7 @@ pub const Context = struct {
         }
 
         if (self.current_page) |img| {
-            const dims = try img.cellSize(win);
+            const dims = try self.graphics.cellSize(win, img);
             const x_off = (win.width - dims.cols) / 2;
             var y_off = (win.height - dims.rows) / 2;
             if (self.config.status_bar.enabled) {
@@ -334,7 +346,7 @@ pub const Context = struct {
                 .width = dims.cols,
                 .height = dims.rows,
             });
-            try img.draw(center, .{ .scale = .contain });
+            try self.graphics.draw(self.tty.writer(), center, self.arena.allocator(), img);
         }
     }
 

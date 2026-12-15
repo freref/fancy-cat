@@ -29,6 +29,17 @@ fancy-cat can be configured through a JSON configuration file located in one of 
 
 An example `config.json` and documentation can be found [here](./docs/config.md).
 
+### tmux
+
+Inside tmux, pages are drawn with kitty Unicode placeholders, so the terminal must support them (kitty, Ghostty). This also works in nested tmux (local tmux, ssh, remote tmux) and in a shell reached by ssh from a tmux pane. Every tmux layer needs passthrough:
+
+```tmux
+set -g allow-passthrough all   # `on` works too, but tmux drops images sent while a pane is hidden or redrawn
+set -g focus-events on         # resend the page when its pane is shown again
+```
+
+The number of tmux layers is detected from `$TMUX`, the tmux client's terminal and `$TERM`; set `KITTY_TMUX_DEPTH` to override it (`0` turns the tmux mode off). If a wrong picture or none shows, check that every layer keeps 24-bit colour: the image id travels in the foreground colour.
+
 ## Installation
 
 `fancy-cat` is available in the following repositories:
